@@ -1,6 +1,8 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
 
+import { registerConnectionHandlers } from './handlers/connection.handler.js';
+
 // Socket.IO setup.
 //
 // Express itself does not own a network socket: app.listen() secretly calls
@@ -13,18 +15,20 @@ import { Server } from 'socket.io';
 export function createSocketServer(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: {
-      // Same open policy as the cors() middleware in app.ts.
-      // Tighten this to the frontend URL in production.
       origin: '*',
     },
+    pingInterval: 25_000, // server ping every 25s
+    pingTimeout: 20_000, // if no pong in 20s, disconnect the client
   });
 
   io.on('connection', (socket) => {
-    console.log(`Socket connected: ${socket.id}`);
+    registerConnectionHandlers(io, socket);
+  });
 
-    socket.on('disconnect', (reason) => {
-      console.log(`Socket disconnected: ${socket.id} (${reason})`);
-    });
+  // Handshake failures (bad transport, CORS, later: invalid JWT) never reach
+  // 'connection', so log them here.
+  io.engine.on('connection_error', (err: { code: number; message: string }) => {
+    console.warn(`[socket] connection error ${err.code}: ${err.message}`);
   });
 
   return io;
