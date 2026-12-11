@@ -1,19 +1,12 @@
 import type { Server as HttpServer } from 'node:http';
-import { Server } from 'socket.io';
+import { Server, type DefaultEventsMap } from 'socket.io';
 
 import { registerConnectionHandlers } from './handlers/connection.handler.js';
+import { socketAuth } from './middlewares/auth.js';
+import type { AppServer, SocketData } from './types.js';
 
-// Socket.IO setup.
-//
-// Express itself does not own a network socket: app.listen() secretly calls
-// http.createServer(app). Socket.IO needs that same http.Server so both can
-// share one port:
-//   - normal HTTP requests  -> Express (routes, middlewares)
-//   - /socket.io/* requests -> Socket.IO (handshake, then WebSocket upgrade)
-//
-// So server.ts creates the http.Server explicitly and passes it here.
-export function createSocketServer(httpServer: HttpServer): Server {
-  const io = new Server(httpServer, {
+export function createSocketServer(httpServer: HttpServer): AppServer {
+  const io: AppServer = new Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>(httpServer, {
     cors: {
       origin: '*',
     },
@@ -21,12 +14,14 @@ export function createSocketServer(httpServer: HttpServer): Server {
     pingTimeout: 20_000, // if no pong in 20s, disconnect the client
   });
 
+  io.use(socketAuth);
+
   io.on('connection', (socket) => {
     registerConnectionHandlers(io, socket);
   });
 
-  // Handshake failures (bad transport, CORS, later: invalid JWT) never reach
-  // 'connection', so log them here.
+  // Engine-level handshake failures (bad transport, CORS) never reach
+  // 'connection', so log them here. Auth rejections are logged by socketAuth.
   io.engine.on('connection_error', (err: { code: number; message: string }) => {
     console.warn(`[socket] connection error ${err.code}: ${err.message}`);
   });
