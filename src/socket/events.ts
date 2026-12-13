@@ -1,4 +1,5 @@
 import type { AuthPayload } from '../lib/auth.js';
+import type { Ack } from './ack.js';
 
 // The contract between client and server: every event name and its payload.
 // Socket.IO uses these maps to type socket.on(...) and socket.emit(...),
@@ -21,12 +22,17 @@ export interface Welcome {
 }
 
 // Events the CLIENT emits and the SERVER listens to (socket.on on the server).
+// A last `ack` parameter = the client may pass a callback and get an answer.
+// It is optional: without it the server answers with events as before.
 export interface ClientToServerEvents {
-  'message:send': (payload: { room: string; text: string }) => void;
-  typing: (payload: { room: string; isTyping: boolean }) => void;
+  'message:send': (
+    payload: { room: string; text: string },
+    ack?: Ack<{ id: string; sentAt: string }>,
+  ) => void;
+  typing: (payload: { room: string; isTyping: boolean }) => void; // fire-and-forget
   leave: () => void;
-  'room:join': (payload: { room: string }) => void;
-  'room:leave': (payload: { room: string }) => void;
+  'room:join': (payload: { room: string }, ack?: Ack<{ room: string; members: number }>) => void;
+  'room:leave': (payload: { room: string }, ack?: Ack<{ room: string }>) => void;
 }
 
 // Events the SERVER emits and the CLIENT listens to.

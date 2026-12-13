@@ -1,3 +1,4 @@
+import { type Ack, fail } from './ack.js';
 import type { AppServer, AppSocket } from './types.js';
 
 const PREFIX = 'room:';
@@ -23,9 +24,14 @@ export function memberCount(io: AppServer, name: string): number {
 
 // True if the socket is in the room. Otherwise tells only the sender
 // and returns false, so the handler can stop.
-export function requireMember(socket: AppSocket, event: string, name: string): boolean {
+export function requireMember(
+  socket: AppSocket,
+  event: string,
+  name: string,
+  ack?: Ack<never>,
+): boolean {
   if (chatRooms(socket).includes(name)) return true;
 
-  socket.emit('chat:error', { event, message: `You are not in room "${name}"` });
+  fail(socket, event, `You are not in room "${name}"`, ack);
   return false;
 }

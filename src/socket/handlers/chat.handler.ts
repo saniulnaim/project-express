@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { sendMessageSchema, typingSchema } from '../../validations/chat.validation.js';
+import { asAck } from '../ack.js';
 import type { ChatMessage } from '../events.js';
 import { requireMember, roomKey } from '../rooms.js';
 import type { AppServer, AppSocket } from '../types.js';
@@ -20,12 +21,15 @@ export function registerChatHandlers(io: AppServer, socket: AppSocket): void {
 
   // A message goes to the room it was sent to, sender included,
   // so the sender gets the server's id and timestamp too.
-  socket.on('message:send', (payload) => {
-    const data = validate(socket, 'message:send', sendMessageSchema, payload);
+  // With an ack the sender also learns "saved, here is the id" (or why not).
+  socket.on('message:send', (payload, callback) => {
+    const ack = asAck<{ id: string; sentAt: string }>(callback);
+
+    const data = validate(socket, 'message:send', sendMessageSchema, payload, ack);
     if (!data) return;
 
     // Only members may post; otherwise anyone could write into any room.
-    if (!requireMember(socket, 'message:send', data.room)) return;
+    if (!requireMember(socket, 'message:send', data.room, ack)) return;
 
     const message: ChatMessage = {
       id: randomUUID(),
@@ -36,6 +40,7 @@ export function registerChatHandlers(io: AppServer, socket: AppSocket): void {
     };
 
     io.to(roomKey(data.room)).emit('message:new', message);
+    ack?.({ ok: true, data: { id: message.id, sentAt: message.sentAt } });
   });
 
   // "X is typing..." -> the other members of that room only.
