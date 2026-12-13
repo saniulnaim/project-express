@@ -1,5 +1,5 @@
 import { roomSchema } from '../../validations/room.validation.js';
-import { chatRooms, MAX_ROOMS_PER_SOCKET, memberCount, roomKey } from '../rooms.js';
+import { chatRooms, MAX_ROOMS_PER_SOCKET, memberCount, requireMember, roomKey } from '../rooms.js';
 import type { AppServer, AppSocket } from '../types.js';
 import { validate } from '../validate.js';
 
@@ -35,10 +35,7 @@ export function registerRoomHandlers(io: AppServer, socket: AppSocket): void {
 
     const { room } = data;
 
-    if (!chatRooms(socket).includes(room)) {
-      socket.emit('chat:error', { event: 'room:leave', message: `You are not in room "${room}"` });
-      return;
-    }
+    if (!requireMember(socket, 'room:leave', room)) return;
 
     socket.leave(roomKey(room));
     console.log(`[socket] ${socket.id} user=${socket.data.user.id} left ${room}`);

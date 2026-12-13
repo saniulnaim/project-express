@@ -34,12 +34,16 @@ afterAll(async () => {
   await new Promise<void>((resolve) => io.close(() => resolve()));
 });
 
-// Connected and welcomed, so its handlers are registered on the server.
+// Connected, welcomed and in room 'general' (chat events are room-scoped,
+// see socket-broadcast.test.ts for the room rules themselves).
 async function newClient(userId: number): Promise<ClientSocket> {
   const token = signToken({ id: userId, role: 'CUSTOMER' });
   const client: ClientSocket = connect(url, { transports: ['websocket'], forceNew: true, auth: { token } });
   clients.push(client);
   await new Promise((resolve) => client.once('welcome', resolve));
+  const joined = new Promise((resolve) => client.once('room:joined', resolve));
+  client.emit('room:join', { room: 'general' });
+  await joined;
   return client;
 }
 
@@ -64,13 +68,13 @@ function arrives(client: ClientSocket, event: keyof ServerToClientEvents, ms = 1
 }
 
 describe('socket events', () => {
-  it('io.emit: a message reaches every client, sender included', async () => {
+  it('a message reaches every member, sender included', async () => {
     const alice = await newClient(1);
     const bob = await newClient(2);
 
     const toAlice = next(alice, 'message:new');
     const toBob = next(bob, 'message:new');
-    alice.emit('message:send', { text: '  hello  ' });
+    alice.emit('message:send', { room: 'general', text: '  hello  ' });
 
     const [a, b] = (await Promise.all([toAlice, toBob])) as [ChatMessage, ChatMessage];
     expect(a).toEqual(b);
@@ -79,15 +83,15 @@ describe('socket events', () => {
     expect(a.id).toEqual(expect.any(String));
   });
 
-  it('socket.broadcast.emit: typing reaches others but not the sender', async () => {
+  it('typing reaches other members but not the sender', async () => {
     const alice = await newClient(1);
     const bob = await newClient(2);
 
     const toBob = next(bob, 'typing');
     const echoedToAlice = arrives(alice, 'typing');
-    alice.emit('typing', { isTyping: true });
+    alice.emit('typing', { room: 'general', isTyping: true });
 
-    expect(await toBob).toEqual({ userId: 1, isTyping: true });
+    expect(await toBob).toEqual({ room: 'general', userId: 1, isTyping: true });
     expect(await echoedToAlice).toBe(false);
   });
 
@@ -97,7 +101,7 @@ describe('socket events', () => {
 
     const error = next(alice, 'chat:error');
     const bobGotMessage = arrives(bob, 'message:new');
-    alice.emit('message:send', { text: '   ' });
+    alice.emit('message:send', { room: 'general', text: '   ' });
 
     expect(await error).toEqual({ event: 'message:send', message: 'Message cannot be empty' });
     expect(await bobGotMessage).toBe(false);
@@ -109,7 +113,7 @@ describe('socket events', () => {
     // A real client is not bound by our TypeScript types.
     const raw = alice as unknown as { emit: (event: string, payload: unknown) => void };
     const error = next(alice, 'chat:error');
-    raw.emit('typing', { isTyping: 'yes' });
+    raw.emit('typing', { room: 'general', isTyping: 'yes' });
 
     expect((await error).event).toBe('typing');
   });

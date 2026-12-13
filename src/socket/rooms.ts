@@ -20,3 +20,12 @@ export function chatRooms(socket: AppSocket): string[] {
 export function memberCount(io: AppServer, name: string): number {
   return io.of('/').adapter.rooms.get(roomKey(name))?.size ?? 0;
 }
+
+// True if the socket is in the room. Otherwise tells only the sender
+// and returns false, so the handler can stop.
+export function requireMember(socket: AppSocket, event: string, name: string): boolean {
+  if (chatRooms(socket).includes(name)) return true;
+
+  socket.emit('chat:error', { event, message: `You are not in room "${name}"` });
+  return false;
+}

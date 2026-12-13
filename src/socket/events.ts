@@ -7,6 +7,7 @@ import type { AuthPayload } from '../lib/auth.js';
 
 export interface ChatMessage {
   id: string;
+  room: string;
   text: string;
   userId: number;
   sentAt: string; // ISO date
@@ -21,8 +22,8 @@ export interface Welcome {
 
 // Events the CLIENT emits and the SERVER listens to (socket.on on the server).
 export interface ClientToServerEvents {
-  'message:send': (payload: { text: string }) => void;
-  typing: (payload: { isTyping: boolean }) => void;
+  'message:send': (payload: { room: string; text: string }) => void;
+  typing: (payload: { room: string; isTyping: boolean }) => void;
   leave: () => void;
   'room:join': (payload: { room: string }) => void;
   'room:leave': (payload: { room: string }) => void;
@@ -33,7 +34,7 @@ export interface ServerToClientEvents {
   welcome: (payload: Welcome) => void;
   'auth:expired': () => void;
   'message:new': (message: ChatMessage) => void;
-  typing: (payload: { userId: number; isTyping: boolean }) => void;
+  typing: (payload: { room: string; userId: number; isTyping: boolean }) => void;
   'chat:error': (payload: { event: string; message: string }) => void;
   'room:joined': (payload: { room: string; members: number }) => void;
   'room:left': (payload: { room: string }) => void;
