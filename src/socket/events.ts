@@ -24,6 +24,8 @@ export interface ClientToServerEvents {
   'message:send': (payload: { text: string }) => void;
   typing: (payload: { isTyping: boolean }) => void;
   leave: () => void;
+  'room:join': (payload: { room: string }) => void;
+  'room:leave': (payload: { room: string }) => void;
 }
 
 // Events the SERVER emits and the CLIENT listens to.
@@ -33,4 +35,6 @@ export interface ServerToClientEvents {
   'message:new': (message: ChatMessage) => void;
   typing: (payload: { userId: number; isTyping: boolean }) => void;
   'chat:error': (payload: { event: string; message: string }) => void;
+  'room:joined': (payload: { room: string; members: number }) => void;
+  'room:left': (payload: { room: string }) => void;
 }

@@ -4,6 +4,7 @@ import { Server, type DefaultEventsMap } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from './events.js';
 import { registerChatHandlers } from './handlers/chat.handler.js';
 import { registerConnectionHandlers } from './handlers/connection.handler.js';
+import { registerRoomHandlers } from './handlers/room.handler.js';
 import { socketAuth } from './middlewares/auth.js';
 import type { AppServer, SocketData } from './types.js';
 
@@ -21,6 +22,7 @@ export function createSocketServer(httpServer: HttpServer): AppServer {
   io.on('connection', (socket) => {
     registerConnectionHandlers(io, socket);
     registerChatHandlers(io, socket);
+    registerRoomHandlers(io, socket);
   });
 
   // Engine-level handshake failures (bad transport, CORS) never reach

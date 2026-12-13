@@ -1,3 +1,4 @@
+import { chatRooms } from '../rooms.js';
 import type { AppServer, AppSocket } from '../types.js';
 
 export function registerConnectionHandlers(io: AppServer, socket: AppSocket): void {
@@ -31,7 +32,7 @@ export function registerConnectionHandlers(io: AppServer, socket: AppSocket): vo
   // Before the socket is closed, it is still present in all its rooms, 
   // so we can identify which rooms it is leaving and give a message.
   socket.on('disconnecting', (reason) => {
-    const rooms = [...socket.rooms].filter((room) => room !== socket.id);
+    const rooms = chatRooms(socket);
     if (rooms.length > 0) {
       console.log(`[socket] disconnecting ${socket.id} from rooms: ${rooms.join(', ')} (${reason})`);
     }
