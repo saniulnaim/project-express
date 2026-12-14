@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Express E-commerce API",
-    "description": "project-express. Start the server (default port 3000), seed it once (npm run db:seed), then run the folders top to bottom.\n\nOrder: Auth (login admin, login customer) -> Categories -> Products -> Reviews -> Cart -> Orders. Tokens and ids are saved into collection variables by the test scripts.\n\nSeeded accounts: admin@example.com / admin12345 and alice@example.com, bob@example.com, carol@example.com / customer12345 (all verified).\n\nVerification and reset tokens are not returned by the API: the dev mailer prints the email in the server console. Copy the token into the verifyToken / resetToken collection variable.",
+    "description": "project-express. Start the server (default port 3000), seed it once (npm run db:seed), then run the folders top to bottom.\n\nOrder: Auth (login admin, login customer) -> Categories -> Products -> Reviews -> Cart -> Orders. The Realtime (Socket.IO) folder runs on its own. Tokens and ids are saved into collection variables by the test scripts.\n\nSeeded accounts: admin@example.com / admin12345 and alice@example.com, bob@example.com, carol@example.com / customer12345 (all verified).\n\nVerification and reset tokens are not returned by the API: the dev mailer prints the email in the server console. Copy the token into the verifyToken / resetToken collection variable.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -3453,6 +3453,1137 @@
       ]
     },
     {
+      "name": "Realtime (Socket.IO)",
+      "description": "Socket.IO over plain HTTP. A Socket.IO client normally starts with HTTP long-polling and then upgrades to WebSocket, so every step can be driven with ordinary requests: POST sends packets to the server, GET reads what the server has queued. Run the folder top to bottom; it saves {{sid}} and uses {{customerToken}} from its first request.\n\nPacket format (Engine.IO type + Socket.IO type + optional ack id + JSON):\n- 0{...}  open (handshake answer)\n- 40 / 40{\"token\":\"...\"}  connect to the \"/\" namespace (with auth)\n- 44{...}  connect error (the io.use middleware rejected it)\n- 42[\"event\",payload]  event\n- 421[\"event\",payload]  event that expects ack number 1\n- 431[response]  ack number 1 from the server\n- 41  disconnect\nSeveral packets in one response are separated by the record separator \\x1e.\n\nNote: a GET with nothing queued waits (long-polls) up to pingInterval (25s) and then returns 2 (ping). If no 3 (pong) is POSTed within pingTimeout (20s), the server drops the session. Run the requests in order without long pauses, or start again from a handshake.\n\nInteractive testing: in Postman use New -> Socket.IO (that request type cannot be saved in a v2.1 collection file). URL {{baseUrl}}, header Authorization: Bearer {{customerToken}}. Listen to: welcome, message:new, typing, chat:error, room:joined, room:left, auth:expired. Emit room:join {\"room\":\"general\"} with the Ack toggle on, then message:send {\"room\":\"general\",\"text\":\"hi\"}. Open a second tab with another user (log in bob@example.com) to see broadcasts. The same flow from a terminal: npx tsx scripts/chat-client.ts alice@example.com customer12345",
+      "item": [
+        {
+          "name": "Login customer alice (saves customerToken)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "The socket uses the same JWT as the REST API.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{customerPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "try { const v = pm.response.json().token; if (v !== undefined && v !== null) pm.collectionVariables.set('customerToken', String(v)); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Handshake (saves sid)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                }
+              ]
+            },
+            "description": "Engine.IO handshake. The answer is packet type 0 (open) with the session id and the heartbeat settings from src/socket/index.ts. No token is needed yet: auth happens one step later, when joining the namespace.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const text = pm.response.text();",
+                  "pm.test('open packet (0)', () => pm.expect(text[0]).to.eql('0'));",
+                  "const open = JSON.parse(text.slice(1));",
+                  "pm.test('heartbeat matches the server config', () => { pm.expect(open.pingInterval).to.eql(25000); pm.expect(open.pingTimeout).to.eql(20000); });",
+                  "pm.test('can upgrade to websocket', () => pm.expect(open.upgrades).to.include('websocket'));",
+                  "pm.collectionVariables.set('sid', open.sid);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Connect without a token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "Namespace connect packet with no auth. The server answers \"ok\" (packet received); the verdict comes in the next GET.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "40",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: rejected, missing_token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "socketAuth (src/socket/middlewares/auth.ts) calls next(err) -> the client gets a connect error packet (44) with data.reason.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const err = find('44');",
+                  "pm.test('connect error packet (44)', () => pm.expect(err).to.be.ok);",
+                  "pm.test('message Unauthorized, reason missing_token', () => { pm.expect(err.data.message).to.eql('Unauthorized'); pm.expect(err.data.data.reason).to.eql('missing_token'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Handshake again (saves new sid)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                }
+              ]
+            },
+            "description": "Engine.IO handshake. The answer is packet type 0 (open) with the session id and the heartbeat settings from src/socket/index.ts. No token is needed yet: auth happens one step later, when joining the namespace.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const text = pm.response.text();",
+                  "pm.test('open packet (0)', () => pm.expect(text[0]).to.eql('0'));",
+                  "const open = JSON.parse(text.slice(1));",
+                  "pm.test('heartbeat matches the server config', () => { pm.expect(open.pingInterval).to.eql(25000); pm.expect(open.pingTimeout).to.eql(20000); });",
+                  "pm.test('can upgrade to websocket', () => pm.expect(open.upgrades).to.include('websocket'));",
+                  "pm.collectionVariables.set('sid', open.sid);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Connect with the JWT",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "The JSON after 40 is what socket.handshake.auth holds on the server, so this is the same as io(url, { auth: { token } }).",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "40{\"token\":\"{{customerToken}}\"}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: connected + welcome",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "Two packets: 40 (connect ok, with the socket id) and the welcome event from connection.handler.ts.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const ok = find('40');",
+                  "pm.test('connect ok packet (40)', () => pm.expect(ok && ok.data.sid).to.be.a('string'));",
+                  "const welcome = event('welcome');",
+                  "pm.test('welcome event with the user from the JWT', () => { pm.expect(welcome).to.be.ok; pm.expect(welcome.data[1].user.role).to.eql('CUSTOMER'); pm.expect(welcome.data[1].socketId).to.eql(ok.data.sid); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emit room:join (ack 1)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "The 1 after 42 asks for an acknowledgement. Same as socket.emit(\"room:join\", { room: \"General\" }, callback).",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "421[\"room:join\",{\"room\":\"General\"}]",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: ack 1, joined general",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "The server called ack(...): packet 43 with the same id 1. The name is normalised to lowercase. No room:joined event is sent, because the ack answered instead.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const ack = find('43', '1');",
+                  "pm.test('ack packet for id 1', () => pm.expect(ack).to.be.ok);",
+                  "pm.test('ok, room general', () => { pm.expect(ack.data[0].ok).to.eql(true); pm.expect(ack.data[0].data.room).to.eql('general'); });",
+                  "pm.test('no room:joined event alongside the ack', () => pm.expect(event('room:joined')).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emit message:send (ack 2)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "io.to(room).emit -> the sender gets message:new too, plus ack 2 with the id.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "422[\"message:send\",{\"room\":\"general\",\"text\":\"hello from Postman\"}]",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: message:new + ack 2 (saves messageId)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "The broadcast and the ack carry the same message id.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const msg = event('message:new');",
+                  "const ack = find('43', '2');",
+                  "pm.test('message:new reached the sender', () => { pm.expect(msg).to.be.ok; pm.expect(msg.data[1].text).to.eql('hello from Postman'); pm.expect(msg.data[1].room).to.eql('general'); });",
+                  "pm.test('ack 2 has the same id', () => { pm.expect(ack.data[0].ok).to.eql(true); pm.expect(ack.data[0].data.id).to.eql(msg.data[1].id); });",
+                  "pm.collectionVariables.set('messageId', msg.data[1].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emit room:join with a bad name (ack 3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "zod rejects the name; with an ack the error goes into the ack, not chat:error.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "423[\"room:join\",{\"room\":\"bad room!\"}]",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: ack 3, validation error",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "fail() in src/socket/ack.ts chose the ack.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const ack = find('43', '3');",
+                  "pm.test('ok false with the zod message', () => { pm.expect(ack.data[0].ok).to.eql(false); pm.expect(ack.data[0].error).to.eql('Room name must be 1-32 characters: a-z, 0-9 or -'); });",
+                  "pm.test('no chat:error alongside the ack', () => pm.expect(event('chat:error')).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emit message:send to a room not joined (no ack)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "No ack id this time, so the error comes back as a chat:error event.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "42[\"message:send\",{\"room\":\"random\",\"text\":\"sneaky\"}]",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: chat:error, not in room",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "requireMember() in src/socket/rooms.ts.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "const err = event('chat:error');",
+                  "pm.test('chat:error for message:send', () => { pm.expect(err).to.be.ok; pm.expect(err.data[1]).to.eql({ event: 'message:send', message: 'You are not in room \"random\"' }); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Emit leave",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain;charset=UTF-8"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "connection.handler.ts calls socket.disconnect(true).",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "42[\"leave\"]",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('server accepted the packet', () => { pm.response.to.have.status(200); pm.expect(pm.response.text()).to.eql('ok'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: server disconnect (41)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "Packet 41 = disconnect from the server side, which a real client reports as \"io server disconnect\".",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const packets = pm.response.text().split('\\x1e').map((p) => {",
+                  "  const m = p.match(/^(\\d)(\\d)(\\d*)([\\s\\S]*)$/);",
+                  "  if (!m) return { type: p, ack: '', data: null };",
+                  "  return { type: m[1] + m[2], ack: m[3], data: m[4] ? JSON.parse(m[4]) : null };",
+                  "});",
+                  "const find = (type, ack = '') => packets.find((p) => p.type === type && p.ack === ack);",
+                  "const event = (name) => packets.find((p) => p.type === '42' && p.data && p.data[0] === name);",
+                  "pm.test('disconnect packet (41)', () => pm.expect(find('41')).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read: Engine.IO close (1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "After the Socket.IO disconnect (41) the transport itself closes: packet 6 (noop) and 1 (close). If that already happened, this answers 400 instead.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 400) {",
+                  "  pm.test('session already closed', () => pm.expect(pm.response.json().message).to.eql('Session ID unknown'));",
+                  "} else {",
+                  "  const packets = pm.response.text().split('\\x1e');",
+                  "  pm.test('close packet (1)', () => pm.expect(packets).to.include('1'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Old sid is gone (400)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling&sid={{sid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "socket.io",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "EIO",
+                  "value": "4",
+                  "description": "Engine.IO protocol version (Socket.IO v4)"
+                },
+                {
+                  "key": "transport",
+                  "value": "polling",
+                  "description": "HTTP long-polling instead of WebSocket"
+                },
+                {
+                  "key": "sid",
+                  "value": "{{sid}}",
+                  "description": "Session id from the handshake"
+                }
+              ]
+            },
+            "description": "disconnect(true) also closed the Engine.IO session, so the sid is no longer valid.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Session ID unknown', () => pm.expect(pm.response.json().message).to.eql('Session ID unknown'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Shared error behaviour",
       "description": "",
       "item": [
@@ -3865,6 +4996,16 @@
     },
     {
       "key": "taskId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "sid",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
       "value": "",
       "type": "string"
     }
